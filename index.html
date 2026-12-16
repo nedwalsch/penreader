@@ -43,7 +43,8 @@ small{color:var(--mut)}
 <main>
 <section>
 <h2>1 · Video</h2>
-<input type="file" id="vfile" accept="video/*">
+<input type="file" id="vfile" accept="video/*"> <button id="bSample" type="button" title="Loads a 4-second clip with the pen already marked">Try a sample clip</button>
+<div class="note" id="sampleNote" style="font-size:12px;color:var(--mut)">No clip handy? The sample is the word “why” from the <a href="https://riri-y.github.io/unwritten-benchmark/" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">Unwritten Benchmark</a> (Yadav et al., CVPR 2026 Findings, MIT license). It reads with the tip hidden below the red line.</div>
 <div class="row"><input type="range" id="scrub" min="0" max="1000" value="0"><label id="tlab">0.00s</label></div>
 <div class="row" id="rangeRow"><button id="bRS" type="button" title="Long clip? Read only the parts with writing">Start part here</button><button id="bRE" type="button">End part here</button><button id="bRC" type="button">Clear parts</button><span id="rangeList" class="note" style="flex-basis:100%">Reading the whole clip.</span></div>
 <style>.rchip{margin:2px 4px;padding:2px 8px;font-size:12px}</style>
@@ -284,7 +285,7 @@ function logMarks(){if(S.A&&S.B){const t=video.currentTime;S.markLog=S.markLog.f
 function PRwrap(){const orig=$('bTrack').onclick;
  vc.addEventListener('click',()=>setTimeout(()=>{logMarks();if(S.ranges.length)showRanges();},0));
  $('bTrack').onclick=async()=>{if(!(S.A&&S.B))return;logMarks();
-  const f=$('vfile').files[0],parts=S.ranges.length?S.ranges.map(r=>[r[0],r[1]]):[null];const keep={A:S.A,B:S.B,hide:S.hide,ranges:S.ranges};
+  const f=($('vfile').files[0]||window.PR_FILE),parts=S.ranges.length?S.ranges.map(r=>[r[0],r[1]]):[null];const keep={A:S.A,B:S.B,hide:S.hide,ranges:S.ranges};
   const tracks=[];let frames=0,sec=0,fast=false,skipped=0;
   for(let pi=0;pi<parts.length;pi++){const r=parts[pi];
    if(r){const m=marksFor(r);if(!m){skipped++;continue;}S.A=m.A;S.B=m.B;S.hide=m.hide;S.ranges=[r];await slowSeek(m.t);}
@@ -300,14 +301,50 @@ function PRwrap(){const orig=$('bTrack').onclick;
    const good=all.filter(q=>q.cc>0.5).length;say('Done: '+(tracks.length)+' part'+(tracks.length===1?'':'s')+', '+all.length+' frames, '+good+' well-matched ('+(all.length?Math.round(100*good/all.length):0)+'%)'+(skipped?' \u00b7 '+skipped+' part'+(skipped>1?'s':'')+' skipped: no pen marks inside':''));}
   if(fast&&sec>0)$('status').textContent+=' \u00b7 fast read: '+frames+' frames decoded in '+sec.toFixed(1)+' s';};}
 /* ---------- video load & scrub ---------- */
-$('vfile').onchange=e=>{const f=e.target.files[0]; if(!f)return;
- video.src=URL.createObjectURL(f);
- video.onloadedmetadata=()=>{S.dur=video.duration;
+/* a new clip starts clean: marks, parts, track, ink, readings and sliders all go back to their defaults */
+let VURL=null,PRgen=0;
+function resetForNewVideo(){
+ PRgen++;window.PR_VIEW=null;
+ try{FAST.stop();}catch(e){}
+ Object.assign(S,{A:null,B:null,hide:null,mode:null,track:null,down:null,energy:null,cuts:null,trackMode:null,liftMode:null,fps:30,fpsKnown:false,stop:false,ranges:[],rStart:null,markLog:[]});
+ VAR.list=[];VAR.i=0;VAR.ai=null;
+ const lab={wSlider:['wLab',v=>v],ratio:['ratLab',v=>(v/10).toFixed(1)],rot:['rotLab',v=>v+'\u00b0'],athr:['athrLab',v=>v+'%'],shear:['shearLab',v=>+v?(v/100).toFixed(2):'0'],lev:['levLab',v=>v+'%'],sm:['smLab',v=>(v/10).toFixed(1)],nthr:['nthrLab',v=>v]};
+ for(const id in lab){const el=$(id);if(!el)continue;el.value=el.defaultValue;$(lab[id][0]).textContent=lab[id][1](el.value);}
+ ['direct','useAudio'].forEach(id=>{const el=$(id);if(el)el.checked=el.defaultChecked;});
+ $('lift').value='auto';$('known').value='';$('scrub').value=0;$('tlab').textContent='0.00s';
+ ['readout','oaOut','varBig','gal'].forEach(id=>{$(id).innerHTML='';});$('caps').textContent='';$('varLab').textContent='no variations yet';
+ ['bTrack','bStop','bRead','bPng','bCsv','bVar','bPrev','bNext','bUse','bVarAI','bCal','bSaveProf','bPhrase','bOA'].forEach(id=>{$(id).disabled=true;});
+ ix.clearRect(0,0,ic.width,ic.height);renderTimeline();vx.clearRect(0,0,vc.width,vc.height);showRanges();
+}
+async function loadClip(f){
+ window.PR_FILE=null;
+ if(S.busy){S.stop=true;for(let k=0;k<100&&S.busy;k++)await new Promise(r=>setTimeout(r,50));}
+ resetForNewVideo();
+ if(VURL)URL.revokeObjectURL(VURL);
+ VURL=URL.createObjectURL(f);
+ await new Promise(res=>{video.onloadedmetadata=()=>{S.dur=video.duration;
   const r=Math.min(660/video.videoWidth, 440/video.videoHeight);
   vc.width=Math.round(video.videoWidth*r); vc.height=Math.round(video.videoHeight*r);
-  seek(0.1); say('Loaded '+f.name+' · '+video.videoWidth+'×'+video.videoHeight+' · '+S.dur.toFixed(1)+'s. Now mark the pen.');
-  estimateFps(); };
-};
+  seek(0.1); say('Loaded '+f.name+' \u00b7 '+video.videoWidth+'\u00d7'+video.videoHeight+' \u00b7 '+S.dur.toFixed(1)+'s. Now mark the pen.');
+  estimateFps(); res();};
+  video.src=VURL;});
+}
+$('vfile').onchange=e=>{const f=e.target.files[0]; if(f)loadClip(f);};
+/* one-click sample: the word "why" from the Unwritten Benchmark (MIT), pen marked, tip hidden below the line */
+const SAMPLE={url:'samples/unwritten-why.webm',name:'unwritten-why.webm',A:[892.7789788403503,490.08019954741974],B:[751.3074114256708,708.221886561236],ratio:37,width:75,hide:817.1363636363637};
+$('bSample').onclick=async()=>{const b=$('bSample');b.disabled=true;say('Downloading the sample clip (4 MB)\u2026');
+ try{const r=await fetch(SAMPLE.url);if(!r.ok)throw new Error('HTTP '+r.status);
+  const f=new File([await r.blob()],SAMPLE.name,{type:'video/webm'});
+  try{const dt=new DataTransfer();dt.items.add(f);$('vfile').files=dt.files;}catch(e){}
+  await loadClip(f);
+  for(let k=0;k<40&&!S.fpsKnown;k++)await new Promise(r=>setTimeout(r,50));
+  if(!$('vfile').files[0])window.PR_FILE=f;
+  S.A=[...SAMPLE.A];S.B=[...SAMPLE.B];S.hide=SAMPLE.hide;
+  $('ratio').value=SAMPLE.ratio;$('ratLab').textContent=(SAMPLE.ratio/10).toFixed(1);$('wSlider').value=SAMPLE.width;$('wLab').textContent=SAMPLE.width;
+  await seek(0.1);drawFrame();$('bTrack').disabled=false;
+  say('Sample loaded with the pen marked (yellow and green circles). Everything below the red line is blanked, so the tip is never seen. Press Track pen, then Read it.');}
+ catch(e){say('Could not load the sample: '+e.message);}
+ b.disabled=false;};
 function estimateFps(){ if(!('requestVideoFrameCallback' in video)) return;
  const ts=[]; const cb=(now,md)=>{ts.push(md.mediaTime); if(ts.length<12){video.requestVideoFrameCallback(cb);} else {
   const d=[]; for(let i=1;i<ts.length;i++)d.push(ts[i]-ts[i-1]);
@@ -605,7 +642,7 @@ $('bTrack').onclick=async()=>{
  if(!(S.A&&S.B))return;
  if(!$('direct').checked&&!window.PR_OLDPATCH){
   $('bTrack').disabled=true;$('bStop').disabled=false;S.stop=false;S.busy=true;
-  say('Decoding audio…'); const au=await loadAudio($('vfile').files[0]);
+  say('Decoding audio…'); const au=await loadAudio(($('vfile').files[0]||window.PR_FILE));
   const track=window.PR_TWO?await trackTwo():await trackPatch2(); S.track=track; S.trackMode='patch'; $('sm').value=30;$('smLab').textContent='3.0'; computeDown(); applyAutoRot();
   const good=track.filter(p=>p.cc>0.5).length;
   say('Done: '+track.length+' frames, '+good+' well-matched ('+Math.round(100*good/track.length)+'%)'+(au?'':' · no audio track — pen lifts unknown'));
@@ -613,14 +650,14 @@ $('bTrack').onclick=async()=>{
   return;}
  if($('direct').checked){
   $('bTrack').disabled=true;$('bStop').disabled=false;S.stop=false;S.busy=true;
-  say('Decoding audio…'); const au=await loadAudio($('vfile').files[0]);
+  say('Decoding audio…'); const au=await loadAudio(($('vfile').files[0]||window.PR_FILE));
   const track=await trackDirect(); S.track=track; S.trackMode='direct'; $('sm').value=15;$('smLab').textContent='1.5'; computeDown(); applyAutoRot();
   const good=track.filter(p=>p.cc>0.5).length;
   say('Done (direct nib): '+track.length+' frames, nib found in '+good+' ('+Math.round(100*good/track.length)+'%)'+(au?'':' · no audio track — pen lifts unknown'));
   S.busy=false;$('bTrack').disabled=false;$('bStop').disabled=true;$('bRead').disabled=false;$('bVar').disabled=false;['bCal','bPhrase','bOA'].forEach(id=>$(id).disabled=false);$('bPng').disabled=false;$('bCsv').disabled=false;
   return;}
  $('bTrack').disabled=true;$('bStop').disabled=false;S.stop=false;
- const file=$('vfile').files[0];
+ const file=($('vfile').files[0]||window.PR_FILE);
  say('Decoding audio…'); const au=await loadAudio(file);
  const sc=Math.min(1, 560/video.videoWidth);
  const W=Math.round(video.videoWidth*sc), H=Math.round(video.videoHeight*sc);
@@ -821,12 +858,12 @@ async function readChrome(S0){ // Gemini Nano in Chrome: three guesses for a cle
  }catch(e){return 'unavailable ('+e.message.slice(0,40)+')';}}
 
 $('bRead').onclick=async()=>{
- const S0=inkStrokes();
+ const G0=PRgen,S0=inkStrokes();
  if(!S0.length){$('readout').textContent='No ink — track first.';return;}
  $('readout').innerHTML='Reading…';
  const t0=performance.now();
  const g=await readGru(S0);
- const ch=await readChrome(S0);
+ const ch=await readChrome(S0);if(G0!==PRgen)return;
  // combined answer: the first Chrome AI guess that is also in the trained model's top 5; otherwise the trained model's pick
  const pick=Array.isArray(ch)?(ch.find(w=>g.top5.includes(w))||g.best):g.best;
  let h='<span class="pill good">answer: <b>'+pick+'</b></span>';
@@ -844,9 +881,9 @@ function varGrid(){const r0=+$('rot').value,s0=+$('shear').value/100,l0=+$('lev'
  const rots=[-20,-10,0,10,20].map(d=>r0+d),shears=[s0-0.25,s0,s0+0.25],levs=hasLev?[l0*0.8,l0,l0*1.25]:[l0];
  const lifts=[$('lift').value==='none'?'auto':$('lift').value,'none']; // current pen lifts, and one continuous line
  const out=[];for(const rot of rots)for(const shear of shears)for(const lev of levs)for(const lift of lifts)out.push({rot,shear:+shear.toFixed(2),lev:+lev.toFixed(2),lift,sm:m0});return out;}
-async function runVariants(onProgress){const grid=varGrid(),res=[],tta=window.PR_TTA;window.PR_TTA=[0];
+async function runVariants(onProgress){const G0=PRgen,grid=varGrid(),res=[],tta=window.PR_TTA;window.PR_TTA=[0];
  try{for(let k=0;k<grid.length;k++){window.PR_VIEW=grid[k];const S0=inkStrokes();
-   if(S0.length){const g=await readGru(S0);res.push({v:grid[k],S0,best:g.best,top5:g.top5,score:g.score,margin:g.margin});}
+   if(S0.length){const g=await readGru(S0);if(G0!==PRgen)break;res.push({v:grid[k],S0,best:g.best,top5:g.top5,score:g.score,margin:g.margin});}
    if(onProgress&&k%6===0){onProgress(k,grid.length);await new Promise(r=>setTimeout(r,0));}}}
  finally{window.PR_VIEW=null;window.PR_TTA=tta;}
  res.sort((a,b)=>a.score-b.score);return res;}
@@ -867,8 +904,8 @@ function showVar(){const L=VAR.list;if(!L.length)return;VAR.i=(VAR.i+L.length)%L
 function showVote(extraNote){const v=voteVariants(VAR.list,VAR.ai);if(!v.length)return;const tot=v.reduce((a,b)=>a+b[1],0);
  const h='<span class="pill good">variations vote: <b>'+v[0][0]+'</b> ('+Math.round(100*v[0][1]/tot)+'%)</span>'+v.slice(1,5).map(x=>'<span class="pill">'+x[0]+' '+Math.round(100*x[1]/tot)+'%</span>').join('')+(extraNote||'');
  let el=$('voteOut');if(!el){el=document.createElement('div');el.id='voteOut';$('varBig').before(el);}el.innerHTML=h;}
-$('bVar').onclick=async()=>{if(!S.track)return;$('bVar').disabled=true;VAR.ai=null;
- const res=await runVariants((k,n)=>$('varLab').textContent='trying '+k+' / '+n+'…');VAR.list=res.slice(0,24);VAR.i=0;
+$('bVar').onclick=async()=>{if(!S.track)return;const G0=PRgen;$('bVar').disabled=true;VAR.ai=null;
+ const res=await runVariants((k,n)=>{if(G0===PRgen)$('varLab').textContent='trying '+k+' / '+n+'…';});if(G0!==PRgen)return;VAR.list=res.slice(0,24);VAR.i=0;
  const gal=$('gal');gal.innerHTML='';VAR.list.forEach((r,i)=>{const d=document.createElement('div');d.style.cssText='background:#fff;border-radius:6px;padding:2px;cursor:pointer;color:#111;font-size:11px;text-align:center';
   const c=document.createElement('canvas');c.width=300;c.height=130;c.style.background='#fff';drawStrokesOn(c,r.S0,4);d.appendChild(c);d.appendChild(document.createTextNode(r.best));d.onclick=()=>{VAR.i=i;showVar();};gal.appendChild(d);});
  showVote();showVar();['bPrev','bNext','bUse','bVar'].forEach(id=>$(id).disabled=false);$('bVarAI').disabled=!('LanguageModel' in window);};
@@ -876,8 +913,8 @@ $('bPrev').onclick=()=>{VAR.i--;showVar();};$('bNext').onclick=()=>{VAR.i++;show
 document.addEventListener('keydown',e=>{if(!VAR.list.length||/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName))return;if(e.key==='ArrowLeft'){VAR.i--;showVar();}if(e.key==='ArrowRight'){VAR.i++;showVar();}});
 $('bUse').onclick=()=>{const v=VAR.list[VAR.i]?.v;if(!v)return;$('rot').value=v.rot;$('rotLab').textContent=v.rot+'°';$('shear').value=Math.round(v.shear*100);$('shearLab').textContent=v.shear;
  $('lev').value=Math.round(v.lev*100);$('levLab').textContent=Math.round(v.lev*100)+'%';$('lift').value=v.lift;computeDown();renderInk();};
-$('bVarAI').onclick=async()=>{$('bVarAI').disabled=true;const top=VAR.list.slice(0,8),allowed=new Set(VAR.list.flatMap(r=>r.top5)),extra=[];let n=0;
- for(const r of top){$('varLab').textContent='Chrome AI '+(++n)+' / '+top.length+'…';const ch=await readChrome(r.S0);if(Array.isArray(ch)){const w=ch.find(x=>allowed.has(x));if(w)extra.push([w,0.5]);}}
+$('bVarAI').onclick=async()=>{const G0=PRgen;$('bVarAI').disabled=true;const top=VAR.list.slice(0,8),allowed=new Set(VAR.list.flatMap(r=>r.top5)),extra=[];let n=0;
+ for(const r of top){$('varLab').textContent='Chrome AI '+(++n)+' / '+top.length+'…';const ch=await readChrome(r.S0);if(G0!==PRgen)return;if(Array.isArray(ch)){const w=ch.find(x=>allowed.has(x));if(w)extra.push([w,0.5]);}}
  VAR.ai=extra;showVote('<span class="pill">Chrome AI added '+extra.length+' vote'+(extra.length===1?'':'s')+'</span>');showVar();$('bVarAI').disabled=false;};
 /* ---------- pen-down timeline: paint pen-down / pen-up by hand ---------- */
 const tl=$('tl'),tx=tl.getContext('2d');let tlDrag=null,tlHover=-1;
@@ -900,14 +937,14 @@ tl.onpointerup=()=>{tlDrag=null;};tl.onpointerleave=()=>{if(!tlDrag){tlHover=-1;
 
 /* ---------- calibration to a known word, saved settings ---------- */
 function scoreWord(S0,w){const [f,T]=featFromStrokes(S0);return ctcScore(logits(f,T),T,w);}
-$('bCal').onclick=async()=>{const w=$('known').value.trim().toLowerCase().replace(/[^a-z]/g,'');if(!w||!S.track){$('readout').textContent='Type the word this clip shows first.';return;}
+$('bCal').onclick=async()=>{const G0=PRgen,w=$('known').value.trim().toLowerCase().replace(/[^a-z]/g,'');if(!w||!S.track){$('readout').textContent='Type the word this clip shows first.';return;}
  $('bCal').disabled=true;const hasLev=S.track.some(p=>p.pa),r0=+$('rot').value,sm=+$('sm').value/10;let best=null,k=0;
  const CG=window.PR_CALGRID||{},rots=(CG.rots||[-30,-20,-10,0,10,20,30]).map(d=>r0+d),shears=CG.shears||[-0.4,-0.2,0,0.2,0.4],levs=hasLev?(CG.levs||[0.7,0.85,1,1.2,1.4]):[1],lifts=CG.lifts||['auto','motion','none'],save=$('lift').value,total=rots.length*shears.length*levs.length*lifts.length;
  try{for(const lift of lifts){let dn=null;if(lift!=='none'){$('lift').value=lift;computeDown();dn=S.down?Uint8Array.from(S.down):null;}
    for(const rot of rots)for(const shear of shears)for(const lev of levs){window.PR_VIEW={rot,shear,lev,lift,sm,down:dn};const S0=inkStrokes();
     if(S0.length){const sc=scoreWord(S0,w);if(!best||sc<best.sc)best={sc,rot,shear,lev,lift};}
-    if(++k%25===0){$('readout').textContent='Calibrating… '+k+' / '+total;await new Promise(r=>setTimeout(r,0));}}}}
- finally{window.PR_VIEW=null;$('lift').value=save;}
+    if(++k%25===0){$('readout').textContent='Calibrating… '+k+' / '+total;await new Promise(r=>setTimeout(r,0));if(G0!==PRgen)return;}}}}
+ finally{if(G0===PRgen){window.PR_VIEW=null;$('lift').value=save;}}
  if(best){S.prof={rot:best.rot,shear:best.shear,lev:best.lev,lift:best.lift,sm};applyProf(S.prof);
   $('readout').innerHTML='<span class="pill good">calibrated to “'+w+'”</span><span class="pill">rot '+best.rot+'° · slant '+best.shear+' · lever '+Math.round(best.lev*100)+'% · lifts '+best.lift+'</span><br><small>Press Read it to check, or Save settings to reuse them on other clips filmed the same way.</small>';$('bSaveProf').disabled=false;}
  $('bCal').disabled=false;};
@@ -927,12 +964,12 @@ const LEXRANK=new Map(LEXICON.map((w,i)=>[w,i]));
 async function readPhrase(S0){const G=splitWords(S0),words=[];
  for(const g of G){const r=await readGru(g);let best=r.best,bs=1e9;r.top5.forEach((w,i)=>{const sc=i+0.4*Math.log10((LEXRANK.get(w)??9999)+10);if(sc<bs){bs=sc;best=w;}});words.push({best,top5:r.top5});}
  return words;}
-$('bPhrase').onclick=async()=>{const S0=inkStrokes();if(!S0.length)return;$('readout').textContent='Reading as a phrase…';const W=await readPhrase(S0);
+$('bPhrase').onclick=async()=>{const G0=PRgen,S0=inkStrokes();if(!S0.length)return;$('readout').textContent='Reading as a phrase…';const W=await readPhrase(S0);if(G0!==PRgen)return;
  $('readout').innerHTML='<span class="pill good">phrase: <b>'+W.map(w=>w.best).join(' ')+'</b></span>'+W.map((w,i)=>'<span class="pill">word '+(i+1)+': '+w.top5.join(', ')+'</span>').join('')+'<br><small>Split into '+W.length+' word'+(W.length===1?'':'s')+' at wide gaps.</small>';};
 
 /* ---------- ask a large model with the user's own OpenAI key ---------- */
 try{const k=localStorage.getItem('penreader_oa');if(k){$('oaKey').value=k;$('oaRem').checked=true;}}catch(e){}
-$('bOA').onclick=async()=>{const key=$('oaKey').value.trim();if(!key){$('oaOut').textContent='Paste an API key first.';return;}
+$('bOA').onclick=async()=>{const G0=PRgen,key=$('oaKey').value.trim();if(!key){$('oaOut').textContent='Paste an API key first.';return;}
  try{if($('oaRem').checked)localStorage.setItem('penreader_oa',key);else localStorage.removeItem('penreader_oa');}catch(e){}
  const sets=VAR.list.length?VAR.list.slice(0,8).map(r=>r.S0):[inkStrokes()];
  const imgs=sets.map(S0=>{const c=document.createElement('canvas');c.width=768;c.height=320;drawStrokesOn(c,S0,5);return c.toDataURL('image/png');});
@@ -940,7 +977,7 @@ $('bOA').onclick=async()=>{const key=$('oaKey').value.trim();if(!key){$('oaOut')
  const model=$('oaModel').value.trim()||'gpt-6.3-astra';$('oaOut').textContent='Asking '+model+'…';$('bOA').disabled=true;
  try{const r=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
    body:JSON.stringify({model,input:[{role:'user',content:[{type:'input_text',text:prompt},...imgs.map(u=>({type:'input_image',image_url:u}))]}]})});
-  const j=await r.json();if(!r.ok)throw new Error((j.error&&j.error.message)||('HTTP '+r.status));
+  const j=await r.json();if(G0!==PRgen)return;if(!r.ok)throw new Error((j.error&&j.error.message)||('HTTP '+r.status));
   const txt=j.output_text||(j.output||[]).flatMap(o=>o.content||[]).filter(c=>c.type==='output_text').map(c=>c.text).join(' ');
   let a=null;try{a=JSON.parse(txt.slice(txt.indexOf('{'),txt.lastIndexOf('}')+1));}catch(e){}
   const esc=t=>String(t).replace(/[<&]/g,c=>c==='<'?'&lt;':'&amp;');

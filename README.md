@@ -6,6 +6,8 @@ Everything runs in your browser. The video is never uploaded.
 
 **Live demo:** https://maxintel.org/penreader/
 
+No clip handy? Press **Try a sample clip**: it loads a 4-second clip of the word "why" with the pen already marked.
+
 This is a demo, not a finished product. It works best on short printed words, filmed steadily at 60 fps.
 Cursive and writers it has not seen are much harder.
 
@@ -29,7 +31,7 @@ Cursive and writers it has not seen are much harder.
 
 ### Fast reading
 
-For MP4 and MOV files (H.264, HEVC, VP9 or AV1), PenReader decodes the video straight through with the browser's WebCodecs
+For MP4 and MOV files (H.264, HEVC, VP9 or AV1) and WebM files (VP8, VP9, AV1 or H.264), PenReader decodes the video straight through with the browser's WebCodecs
 decoder instead of seeking to every frame. On an 8-second 720p clip at 60 fps, tracking went from 135 seconds to 12 seconds,
 with the same result. Other formats, older browsers and the backward pass after a mid-clip mark use the old frame-by-frame seek.
 
@@ -60,6 +62,7 @@ Keep `penreader_weights.js` and `mp4box.all.min.js` in the same folder.
 - `mp4box.all.min.js`: [mp4box.js](https://github.com/gpac/mp4box.js) 0.5.2 by GPAC, used to read MP4/MOV files for fast decoding (BSD-3-Clause).
 - `extract_words.py`, `train_ctc.py`, `export_js.py`: build word samples from BRUSH, train the reader, export int8 weights for the browser.
 - `evalread.js`, `evaldirect.js`: headless (Playwright) test harnesses.
+- `samples/unwritten-why.webm`: the sample clip, unchanged from the Unwritten Benchmark (see below).
 
 ## Licenses and credits
 
@@ -67,6 +70,7 @@ Keep `penreader_weights.js` and `mp4box.all.min.js` in the same folder.
 - Reader weights: CC BY-NC 4.0 (`LICENSE-WEIGHTS.md`). The model was trained on the [BRUSH dataset](https://dsd.cs.brown.edu/) (Kotani et al., ECCV 2020), which is for non-commercial use only.
   Please cite their work if you use the weights.
 - mp4box.js: BSD-3-Clause, Copyright (c) 2012 Telecom ParisTech/TSI/MM/GPAC, Cyril Concolato.
+- Sample clip: the word "why" from the [Unwritten Benchmark](https://riri-y.github.io/unwritten-benchmark/) (Yadav et al., CVPR 2026 Findings), MIT license per its [Hugging Face page](https://huggingface.co/datasets/RiRi-y/unwritten-benchmark). Please cite their paper if you use it.
 - Word list: derived from [google-10000-english](https://github.com/first20hours/google-10000-english) by Josh Kaufman, from the Google Web Trillion Word Corpus (LDC). Educational and research use.
 
 Made by [Max Intel](https://maxintel.org/), a free OSINT and privacy site.
