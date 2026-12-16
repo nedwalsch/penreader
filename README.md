@@ -1,0 +1,62 @@
+# PenReader
+
+PenReader reconstructs and reads handwriting from a video of the pen moving.
+You load a clip, mark two points on the pen, and it tracks the pen, rebuilds the ink and reads the word.
+Everything runs in your browser. The video is never uploaded.
+
+**Live demo:** https://maxintel.org/penreader/
+
+This is a demo, not a finished product. It works best on short printed words, filmed steadily at 60 fps.
+Cursive and writers it has not seen are much harder.
+
+## How it works
+
+1. **Track the pen.** Two modes:
+   - *Patch mode* follows the part of the pen between the two points you mark and projects where the tip is.
+     The tip can be out of sight, for example below a "hide line".
+   - *Direct nib mode* finds the dark nib itself in every frame, with subpixel accuracy.
+     The idea is from Munich and Perona, "Visual input for pen-based computers" (PAMI 2002).
+2. **Find the pen lifts.** It uses the scratch sound. With no usable sound, a small model guesses the lifts from the pen's motion.
+3. **Draw and read the ink.** A small BiGRU-CTC handwriting model (int8, in the browser) reads the trace against a 9,730-word list.
+   Chrome's built-in AI (Gemini Nano) gives a second opinion when available.
+4. **Fix it by hand if needed.**
+   - Sliders for rotation, slant, lever and smoothing.
+   - A pen-lift timeline you can paint on.
+   - "Try variations", which draws the trace many ways and ranks them.
+   - Optional: send the drawn ink to a large model with your own OpenAI key.
+
+## How well it works (honest numbers)
+
+Test set: 23 short printed words by one writer, filmed at 60 fps with sound.
+
+| Setup | Read exactly |
+|---|---|
+| Pen tip visible (direct nib mode) | 16 of 23 |
+| Pen tip hidden (patch mode, only the upper pen visible) | 7 of 23 |
+| Tip visible, best of the "Try variations" drawings | 18 of 23 |
+
+What we learned along the way:
+- In a blind test on 12 of the hidden-tip clips, GPT-6.3 Astra (ChatGPT, Extra High effort) read all 12. PenReader read 6.
+  When asked, Astra said it tracked the pen with code, but set the pen lifts, rotation and slant by hand, and read the traces by looking at them.
+- Several things did not help: MediaPipe hand landmarks, TrOCR on the drawn traces, retraining on synthetic noisy traces, per-writer calibration and two-point tracking.
+
+## Run it yourself
+
+Open `index.html` from a local web server (for example `python3 -m http.server`) in Chrome or Edge.
+Keep `penreader_weights.js` in the same folder.
+
+## Files
+
+- `index.html`: the whole app (tracking, pen lifts, reader, UI).
+- `penreader_weights.js`: reader weights (**CC BY-NC 4.0**, see below).
+- `extract_words.py`, `train_ctc.py`, `export_js.py`: build word samples from BRUSH, train the reader, export int8 weights for the browser.
+- `evalread.js`, `evaldirect.js`: headless (Playwright) test harnesses.
+
+## Licenses and credits
+
+- Code: MIT (`LICENSE`).
+- Reader weights: CC BY-NC 4.0 (`LICENSE-WEIGHTS.md`). The model was trained on the [BRUSH dataset](https://dsd.cs.brown.edu/) (Kotani et al., ECCV 2020), which is for non-commercial use only.
+  Please cite their work if you use the weights.
+- Word list: derived from [google-10000-english](https://github.com/first20hours/google-10000-english) by Josh Kaufman, from the Google Web Trillion Word Corpus (LDC). Educational and research use.
+
+Made by [Max Intel](https://maxintel.org/), a free OSINT and privacy site.
