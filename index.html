@@ -45,6 +45,8 @@ small{color:var(--mut)}
 <h2>1 · Video</h2>
 <input type="file" id="vfile" accept="video/*">
 <div class="row"><input type="range" id="scrub" min="0" max="1000" value="0"><label id="tlab">0.00s</label></div>
+<div class="row" id="rangeRow"><button id="bRS" type="button" title="Long clip? Read only the parts with writing">Start part here</button><button id="bRE" type="button">End part here</button><button id="bRC" type="button">Clear parts</button><span id="rangeList" class="note" style="flex-basis:100%">Reading the whole clip.</span></div>
+<style>.rchip{margin:2px 4px;padding:2px 8px;font-size:12px}</style>
 <canvas id="vc" width="640" height="360"></canvas>
 <div class="row">
  <button id="bA">Mark pen top</button><button id="bB">Mark pen lower</button><button id="bH">Set hide-line</button>
@@ -74,8 +76,8 @@ Mark the pen on a frame where it is in place, not while it is moving fast.</smal
  <label>rotate <input type="range" id="rot" min="-180" max="180" value="0"><span id="rotLab">0°</span></label> <button id="bAuto" title="Turn the writing so it runs left to right">Auto-rotate</button>
  <label>audio threshold <input type="range" id="athr" min="10" max="90" value="45"><span id="athrLab">45%</span></label>
 </div>
-<canvas id="tl" width="660" height="90" style="background:#111;cursor:crosshair" title="Pen-down timeline. Green = pen on paper. Drag to paint pen-down; hold Shift (or right-drag) to paint pen-up. Grey = scratch sound, blue = pen speed."></canvas>
-<small>Timeline: drag to mark the pen on the paper, Shift-drag (or right-drag) to lift it. Grey is the scratch sound, blue is pen speed. The red dot on the ink shows where you are.</small>
+<canvas id="tl" width="660" height="90" style="background:#111;cursor:crosshair" title="Pen-down timeline. Green = pen on paper. Drag to paint pen-down; hold Shift (or right-drag) to paint pen-up. Gray = scratch sound, blue = pen speed."></canvas>
+<small>Timeline: drag to mark the pen on the paper, Shift-drag (or right-drag) to lift it. Gray is the scratch sound, blue is pen speed. The red dot on the ink shows where you are.</small>
 <div class="row" title="Hand tuning: change these and watch the ink redraw. Reading uses whatever you see.">
  <label>slant <input type="range" id="shear" min="-60" max="60" value="0"><span id="shearLab">0</span></label>
  <label title="How far the tip is projected from the tracked part of the pen. Lower it if letters look too big and loopy, raise it if they look squashed. Patch mode only.">lever <input type="range" id="lev" min="50" max="200" value="100"><span id="levLab">100%</span></label>
@@ -122,6 +124,120 @@ const ic=$('ic'), ix=ic.getContext('2d');
 const video=document.createElement('video'); video.muted=true; video.playsInline=true;
 const S=window.PRS={dur:0, fps:30, A:null, B:null, hide:null, mode:null, track:null, down:null, energy:null, stop:false, lastDraw:0};
 
+/* ---------- fast frame reading (16 Dec 2026) ----------
+   Tracking used to seek the <video> once per frame; every seek re-decodes from the previous keyframe, so long or slow-motion
+   clips crawled. When the browser has WebCodecs and the file is MP4/MOV (H.264, HEVC, VP9 or AV1), FAST demuxes it with
+   mp4box.js (self-hosted, BSD-3-Clause) and decodes straight through, as fast as the decoder runs. Frames are handed to the
+   trackers in order. A backward step (the second pass after a mid-clip mark) or any error falls back to the old seek path.
+   Nothing leaves the browser. Set window.PR_SLOW=1 to force the old path. */
+let SRC=null; function srcImg(){return SRC||video;}
+const FAST={on:false,stats:null,
+ load(){return window.MP4Box?Promise.resolve():new Promise((ok,no)=>{const s=document.createElement('script');s.src='mp4box.all.min.js?v=0.5.2';s.onload=ok;s.onerror=()=>no(new Error('mp4box'));document.head.appendChild(s);});},
+ async start(file){
+  this.stop(); if(window.PR_SLOW||!file||!('VideoDecoder' in window)||!/\.(mp4|m4v|mov)$/i.test(file.name||'')&&!/mp4|quicktime/.test(file.type||''))return false;
+  try{
+   await this.load();
+   const buf=await file.arrayBuffer(); buf.fileStart=0;
+   const mp=MP4Box.createFile(); let info=null; mp.onReady=i=>{info=i;}; mp.onError=()=>{};
+   mp.appendBuffer(buf); mp.flush(); if(!info||!info.videoTracks||!info.videoTracks.length)return false;
+   const tk=info.videoTracks[0], trak=mp.getTrackById(tk.id); let desc;
+   for(const e of trak.mdia.minf.stbl.stsd.entries){const b=e.avcC||e.hvcC||e.vpcC||e.av1C;if(b){const s=new DataStream(undefined,0,DataStream.BIG_ENDIAN);b.write(s);desc=new Uint8Array(s.buffer,8);break;}}
+   const cfg={codec:tk.codec.startsWith('vp08')?'vp8':tk.codec,codedWidth:tk.video.width,codedHeight:tk.video.height};if(desc)cfg.description=desc;
+   if(!(await VideoDecoder.isConfigSupported(cfg)).supported)return false;
+   // display rotation from the track matrix (phones store portrait video this way); the <video> element applies it, so we do too
+   const m=tk.matrix||[65536,0,0,0,65536,0,0,0,1073741824];let rot=Math.round(Math.atan2(m[1],m[0])*180/Math.PI/90)*90;rot=((rot%360)+360)%360;
+   const W=video.videoWidth,H=video.videoHeight,dW=(rot%180)?tk.video.height:tk.video.width,dH=(rot%180)?tk.video.width:tk.video.height;
+   if(Math.abs(dW-W)>2||Math.abs(dH-H)>2)return false; // unusual pixel aspect or crop: leave it to the <video> element
+   // samples -> chunks; presentation time 0 = first frame after the edit list, as in the <video> element
+   const samples=[];mp.onSamples=(id,u,s)=>{for(const x of s)samples.push(x);};mp.setExtractionOptions(tk.id,null,{nbSamples:1e9});mp.start();mp.flush();
+   if(!samples.length)return false;
+   const ts=tk.timescale;let off=Math.min(...samples.map(s=>s.cts))/ts;
+   try{const el=trak.edts&&trak.edts.elst&&trak.edts.elst.entries;if(el&&el.length){const e=el.find(x=>x.media_time>=0);if(e)off=e.media_time/ts;}}catch(e){}
+   {const dd=samples.map(x=>x.duration).filter(x=>x>0).sort((a,b)=>a-b);if(dd.length>5){let f=ts/dd[Math.floor(dd.length/2)];
+     {let bst=null;for(const r of [23.976,24,25,29.97,30,47.952,48,50,59.94,60,90,100,119.88,120,180,240])if(bst===null||Math.abs(f-r)<Math.abs(f-bst))bst=r;if(Math.abs(f-bst)<0.001*bst)f=bst;}
+     if(f>=10&&f<=240&&Math.abs(f-S.fps)/f>0.0005){S.fps=f;S.fpsKnown=true;}}}
+   this.chunks=samples.map(s=>new EncodedVideoChunk({type:s.is_sync?'key':'delta',timestamp:Math.round(s.cts*1e6/ts),duration:Math.round(s.duration*1e6/ts),data:s.data}));
+   this.off=off;this.rot=rot;this.W=W;this.H=H;this.i=0;this.q=[];this.cur=null;this.pos=-1;this.done=false;this.fail=false;this.wake=null;this.n=0;
+   this.dec=new VideoDecoder({output:f=>{this.q.push({t:f.timestamp/1e6-this.off,f});this.n++;if(this.wake){const w=this.wake;this.wake=null;w();}},
+                               error:()=>{this.fail=true;if(this.wake){const w=this.wake;this.wake=null;w();}}});
+   this.cfg=cfg;this.dec.configure(cfg);
+   if(rot){this.rc=document.createElement('canvas');this.rc.width=W;this.rc.height=H;this.rx=this.rc.getContext('2d');}
+   this.eps=0.25/(S.fps||30);this.on=true;this.t0=performance.now();this.stats={codec:tk.codec,frames:samples.length};
+   return true;
+  }catch(e){this.stop();return false;}
+ },
+ async pump(){
+  if(this.fail)return;
+  while(this.i<this.chunks.length&&this.dec.decodeQueueSize<6){this.dec.decode(this.chunks[this.i++]);}
+  if(this.i>=this.chunks.length&&!this.flushing){this.flushing=true;try{await this.dec.flush();}catch(e){this.fail=true;}this.done=true;return;}
+  await new Promise(r=>{this.wake=r;setTimeout(()=>{if(this.wake===r){this.wake=null;r();}},400);});
+ },
+ async get(t){
+  if(!this.on||this.fail||t<this.pos-this.eps)return null;
+  if(this.q.length===0||this.q[this.q.length-1].t<t-2){let k=-1;for(let j=this.i;j<this.chunks.length;j++){const c=this.chunks[j];if(c.timestamp/1e6-this.off>t+this.eps)break;if(c.type==='key')k=j;}
+   if(k>this.i+30){try{this.dec.reset();this.dec.configure(this.cfg);}catch(e){this.fail=true;return null;}this.q.forEach(x=>x.f.close());this.q=[];if(this.cur){this.cur.f.close();this.cur=null;}this.i=k;this.flushing=false;this.done=false;}}
+  for(let guard=0;guard<100000;guard++){
+   while(this.q.length&&this.q[0].t<=t+this.eps){if(this.cur)this.cur.f.close();this.cur=this.q.shift();}
+   if(this.q.length||this.done||this.fail)break;
+   await this.pump();
+  }
+  if(this.fail||!this.cur)return null;
+  this.pos=t; const f=this.cur.f;
+  if(!this.rot)return f;
+  const c=this.rx,W=this.W,H=this.H;c.setTransform(1,0,0,1,0,0);
+  if(this.rot===90)c.setTransform(0,1,-1,0,W,0);else if(this.rot===180)c.setTransform(-1,0,0,-1,W,H);else if(this.rot===270)c.setTransform(0,-1,1,0,0,H);
+  c.drawImage(f,0,0);c.setTransform(1,0,0,1,0,0);return this.rc;
+ },
+ stop(){
+  if(this.dec){try{this.dec.close();}catch(e){}}
+  if(this.cur){try{this.cur.f.close();}catch(e){}}
+  (this.q||[]).forEach(x=>{try{x.f.close();}catch(e){}});
+  this.dec=null;this.cur=null;this.q=[];this.on=false;this.flushing=false;this.chunks=null;SRC=null;
+ }
+};
+/* ---------- parts to read (16 Dec 2026): pick one or more spans of a long clip; the trackers skip everything else ---------- */
+S.ranges=[];S.rStart=null;S.markLog=[];
+/* remember where the pen was marked, so each part can be tracked from its own marks */
+function logMarks(){if(S.A&&S.B){const t=video.currentTime;S.markLog=S.markLog.filter(m=>Math.abs(m.t-t)>1e-3);S.markLog.push({t,A:[...S.A],B:[...S.B],hide:S.hide});}}
+function inR(t){if(!S.ranges||!S.ranges.length)return true;for(const r of S.ranges)if(t>=r[0]-1e-6&&t<=r[1]+1e-6)return true;return false;}
+function fmtT(t){const m=Math.floor(t/60),s=t-m*60;return m+':'+(s<10?'0':'')+s.toFixed(1);}
+function marksFor(r){let best=null;for(const m of S.markLog)if(m.t>=r[0]-1e-3&&m.t<=r[1]+1e-3)best=m;return best;}
+function showRanges(){const L=$('rangeList');if(!L)return;L.textContent='';
+ if(!S.ranges.length){L.appendChild(document.createTextNode(S.rStart!=null?'Start set at '+fmtT(S.rStart)+'. Move to where it ends and press End part here.':'Reading the whole clip.'));return;}
+ L.appendChild(document.createTextNode('Reading only: '));
+ S.ranges.forEach((r,i)=>{const b=document.createElement('button');b.type='button';b.className='rchip';b.title='Remove this part';b.textContent=fmtT(r[0])+'\u2013'+fmtT(r[1])+' \u00d7';
+  b.onclick=()=>{S.ranges.splice(i,1);showRanges();};if(!marksFor(r))b.style.borderColor='#e5746b';L.appendChild(b);});
+ const miss=S.ranges.filter(r=>!marksFor(r)).length;
+ L.appendChild(document.createTextNode(miss?' Mark the pen once inside each part (near its start) before tracking; '+miss+(miss>1?' parts have':' part has')+' no marks yet.':' Each part has pen marks.'));
+ if(S.rStart!=null)L.appendChild(document.createTextNode(' Next start at '+fmtT(S.rStart)+'.'));}
+function addRange(a,b){if(!(b>a+0.05))return false;S.ranges.push([Math.max(0,a),Math.min(S.dur||b,b)]);S.ranges.sort((x,y)=>x[0]-y[0]);
+ const m=[];for(const r of S.ranges){if(m.length&&r[0]<=m[m.length-1][1])m[m.length-1][1]=Math.max(m[m.length-1][1],r[1]);else m.push([...r]);}S.ranges=m;return true;}
+document.addEventListener('click',e=>{const id=e.target&&e.target.id;if(!id)return;
+ if(id==='bRS'){S.rStart=video.currentTime;showRanges();}
+ else if(id==='bRE'){const a=S.rStart!=null?S.rStart:(S.ranges.length?S.ranges[S.ranges.length-1][1]:0);if(addRange(a,video.currentTime)){S.rStart=null;showRanges();}else say('The end has to come after the start. Move the slider forward first.');}
+ else if(id==='bRC'){S.ranges=[];S.rStart=null;S.markLog=[];
+/* remember where the pen was marked, so each part can be tracked from its own marks */
+function logMarks(){if(S.A&&S.B){const t=video.currentTime;S.markLog=S.markLog.filter(m=>Math.abs(m.t-t)>1e-3);S.markLog.push({t,A:[...S.A],B:[...S.B],hide:S.hide});}}showRanges();}});
+
+/* Track: one run per part, each from its own marks, using the fast reader when it can. */
+function PRwrap(){const orig=$('bTrack').onclick;
+ vc.addEventListener('click',()=>setTimeout(()=>{logMarks();if(S.ranges.length)showRanges();},0));
+ $('bTrack').onclick=async()=>{if(!(S.A&&S.B))return;logMarks();
+  const f=$('vfile').files[0],parts=S.ranges.length?S.ranges.map(r=>[r[0],r[1]]):[null];const keep={A:S.A,B:S.B,hide:S.hide,ranges:S.ranges};
+  const tracks=[];let frames=0,sec=0,fast=false,skipped=0;
+  for(let pi=0;pi<parts.length;pi++){const r=parts[pi];
+   if(r){const m=marksFor(r);if(!m){skipped++;continue;}S.A=m.A;S.B=m.B;S.hide=m.hide;S.ranges=[r];await slowSeek(m.t);}
+   say((parts.length>1?'Part '+(pi+1)+' of '+parts.length+': ':'')+'preparing the video\u2026');
+   const on=await FAST.start(f);fast=fast||on;const t0=performance.now();
+   try{await orig();}finally{sec+=(performance.now()-t0)/1000;frames+=FAST.n||0;FAST.stop();SRC=null;}
+   if(S.stop)break;
+   if(S.track)tracks.push(S.track);}
+  S.A=keep.A;S.B=keep.B;S.hide=keep.hide;S.ranges=keep.ranges;
+  if(parts.length>1||parts[0]){let all=[];for(const T of tracks){if(all.length&&T.length)T[0]={...T[0],cc:0};all=all.concat(T);}
+   all.sort((a,b)=>a.t-b.t);const dt=1/S.fps;for(let i=1;i<all.length;i++)if(all[i].t-all[i-1].t>1.5*dt)all[i]={...all[i],cc:0};
+   S.track=all;S.down=null;computeDown();renderInk();
+   const good=all.filter(q=>q.cc>0.5).length;say('Done: '+(tracks.length)+' part'+(tracks.length===1?'':'s')+', '+all.length+' frames, '+good+' well-matched ('+(all.length?Math.round(100*good/all.length):0)+'%)'+(skipped?' \u00b7 '+skipped+' part'+(skipped>1?'s':'')+' skipped: no pen marks inside':''));}
+  if(fast&&sec>0)$('status').textContent+=' \u00b7 fast read: '+frames+' frames decoded in '+sec.toFixed(1)+' s';};}
 /* ---------- video load & scrub ---------- */
 $('vfile').onchange=e=>{const f=e.target.files[0]; if(!f)return;
  video.src=URL.createObjectURL(f);
@@ -137,18 +253,19 @@ function estimateFps(){ if(!('requestVideoFrameCallback' in video)) return;
   d.sort((a,b)=>a-b); const med=d[Math.floor(d.length/2)];
   // frame times are rounded, so average the gaps near the median instead of trusting one gap; then snap to a standard rate
   const ok=d.filter(v=>Math.abs(v-med)<0.25*med); let f=ok.length?ok.length/ok.reduce((a,b)=>a+b,0):0;
-  for(const r of [23.976,24,25,29.97,30,50,59.94,60,120]) if(Math.abs(f-r)<0.035*r){f=r;break;}
+  {let bst=null;for(const r of [23.976,24,25,29.97,30,48,50,59.94,60,90,120,240])if(bst===null||Math.abs(f-r)<Math.abs(f-bst))bst=r;if(Math.abs(f-bst)<0.035*bst)f=bst;} /* nearest standard rate (60 no longer snaps to 59.94) */
   if(f>5&&!S.busy){S.fps=Math.min(120,Math.max(10,f)); S.fpsKnown=true; say('fps ≈ '+(+S.fps.toFixed(2)));}
   video.pause(); video.currentTime=0.1; }};
  video.requestVideoFrameCallback(cb); video.playbackRate=1; video.play().catch(()=>{});
 }
-function seek(t){return new Promise(res=>{let done=false;const fin=()=>{if(done)return;done=true;drawFrame();res();};
+function seek(t){if(FAST.on)return FAST.get(t).then(f=>{if(f){SRC=f;return;}SRC=null;return slowSeek(t);});SRC=null;return slowSeek(t);}
+function slowSeek(t){return new Promise(res=>{let done=false;const fin=()=>{if(done)return;done=true;drawFrame();res();};
  video.onseeked=()=>{ // wait until the decoded frame is actually presented, so a stale frame is never read
   if('requestVideoFrameCallback' in video){video.requestVideoFrameCallback(()=>fin());setTimeout(fin,120);}else fin();};
  video.currentTime=Math.min(Math.max(t,0),S.dur-0.001);});}
 $('scrub').oninput=e=>{seek(e.target.value/1000*S.dur); $('tlab').textContent=(e.target.value/1000*S.dur).toFixed(2)+'s';};
 function drawFrame(){
- vx.drawImage(video,0,0,vc.width,vc.height);
+ vx.drawImage(srcImg(),0,0,vc.width,vc.height);
  const sc=vc.width/video.videoWidth;
  if(S.hide!=null){vx.fillStyle='rgba(180,30,30,.25)';vx.fillRect(0,S.hide*sc,vc.width,vc.height);vx.strokeStyle='#f33';vx.beginPath();vx.moveTo(0,S.hide*sc);vx.lineTo(vc.width,S.hide*sc);vx.stroke();}
  for(const [p,c] of [[S.A,'#ffd24d'],[S.B,'#6fd37f']]) if(p){vx.strokeStyle=c;vx.lineWidth=2;vx.beginPath();vx.arc(p[0]*sc,p[1]*sc,6,0,7);vx.stroke();}
@@ -247,7 +364,7 @@ function computeDown(){
 
 /* ---------- tracker ---------- */
 function grab(wScaled,hScaled){const t=document.createElement('canvas');t.width=wScaled;t.height=hScaled;
- const c=t.getContext('2d',{willReadFrequently:true});c.drawImage(video,0,0,wScaled,hScaled);
+ const c=t.getContext('2d',{willReadFrequently:true});c.drawImage(srcImg(),0,0,wScaled,hScaled);
  const im=c.getImageData(0,0,wScaled,hScaled).data, g=new Float32Array(wScaled*hScaled);
  for(let i=0,j=0;i<g.length;i++,j+=4)g[i]=0.299*im[j]+0.587*im[j+1]+0.114*im[j+2];
  return g;}
@@ -271,7 +388,7 @@ $('nthr').oninput=e=>{$('nthrLab').textContent=e.target.value;};
    Prediction = last good tip + velocity (alpha-beta filter). Frames with no confident detection are marked
    invalid (cc=0) instead of repeating the last point, so they break the stroke rather than becoming ink. */
 function grabWin(x0,y0,w,h){const t=grabWin.c||(grabWin.c=document.createElement('canvas'));t.width=w;t.height=h;
- const c=t.getContext('2d',{willReadFrequently:true});c.clearRect(0,0,w,h);c.drawImage(video,x0,y0,w,h,0,0,w,h);
+ const c=t.getContext('2d',{willReadFrequently:true});c.clearRect(0,0,w,h);c.drawImage(srcImg(),x0,y0,w,h,0,0,w,h);
  const im=c.getImageData(0,0,w,h).data,g=new Uint8Array(w*h);
  for(let i=0,j=0;i<g.length;i++,j+=4)g[i]=(0.299*im[j]+0.587*im[j+1]+0.114*im[j+2])|0;return g;}
 function findNib(g,w,h,thr,d,px,py,minArea){ // components of dark pixels; best = elongated along d, near (px,py)
@@ -311,7 +428,7 @@ async function trackDirect(){
  const minArea=Math.max(40,Math.round(half*half*0.004)),maxJump=half*0.6;
  const dt=1/S.fps,track=[];let lost=0,lever=null;const tip0=[px,py];
  for(let t=0.0;t<S.dur-0.05;t+=dt){
-  if(S.stop)break; await seek(t);
+  if(S.stop)break; if(!inR(t)){S.gapJump=true;continue;}await seek(t);if(S.gapJump){S.gapJump=false;try{lost=Math.max(lost,2);}catch(e){}}
   const qx=px+vx_,qy=py+vy_,x0=Math.max(0,Math.round(qx-half)),y0=Math.max(0,Math.round(qy-half));
   const w=Math.min(VW-x0,2*half),h=Math.min(VH-y0,2*half);
   const nb=findNib(grabWin(x0,y0,w,h),w,h,thr,d,qx-x0,qy-y0,minArea);
@@ -353,7 +470,7 @@ async function trackTwo(){ // two separate patches on the pen (e.g. cap end and 
  const nFwd=times.length;for(let k=k0-1;k>=0;k--)times.push(k*dt);
  for(let ti=0;ti<times.length;ti++){const t=times[ti];
   if(ti===nFwd){A=[...S.A];B=[...S.B];vA=[0,0];vB=[0,0];lost=0;}
-  if(S.stop)break;await seek(t);
+  if(S.stop)break;if(!inR(t)){S.gapJump=true;continue;}await seek(t);if(S.gapJump){S.gapJump=false;try{lost=Math.max(lost,2);}catch(e){}}
   const qA=[A[0]+vA[0],A[1]+vA[1]],qB=[B[0]+vB[0],B[1]+vB[1]];
   const ang=Math.atan2(qB[1]-qA[1],qB[0]-qA[0]),scl=Math.hypot(qB[0]-qA[0],qB[1]-qA[1])/len0;
   const Sr=Math.round((lost?3:1)*Math.max(8,0.25*P)),st=Math.max(1,Math.round(sub*(lost?2:1)));
@@ -393,7 +510,7 @@ async function trackPatch2(){
  const nFwd=times.length; for(let k=k0-1;k>=0;k--)times.push(k*dt);
  for(let ti=0;ti<times.length;ti++){const t=times[ti];
   if(ti===nFwd){cx=mx;cy=my;ang=ang0;scl=1;vx_=0;vy_=0;lost=0;}
-  if(S.stop)break; await seek(t);
+  if(S.stop)break; if(!inR(t)){S.gapJump=true;continue;}await seek(t);if(S.gapJump){S.gapJump=false;try{lost=Math.max(lost,2);}catch(e){}}
   const qx=cx+vx_,qy=cy+vy_,W=win(qx,qy); let best={v:-2};
   const Sr=lost?22:9,st=lost?3:2;
   for(const dA of [-0.05,0,0.05])for(let dy=-Sr;dy<=Sr;dy+=st)for(let dx=-Sr;dx<=Sr;dx+=st){
@@ -461,7 +578,7 @@ $('bTrack').onclick=async()=>{
  const t0=video.currentTime;
  for(let t=0.0;t<S.dur-0.05;t+=dt){
   if(S.stop)break;
-  await seek(t);
+  if(!inR(t)){S.gapJump=true;continue;}await seek(t);if(S.gapJump){S.gapJump=false;try{lost=Math.max(lost,2);}catch(e){}}
   const g=grab(W,H); maskHide(g,W,H,sc);
   let best=null;
   const R=best0=>{const steps=best0?10:22, da=best0?[0]: [0];
@@ -491,6 +608,7 @@ $('bTrack').onclick=async()=>{
  say('Done: '+track.length+' frames, '+good+' well-matched ('+Math.round(100*good/track.length)+'%)'+(au?'':' · no audio track — pen lifts unknown'));
  $('bTrack').disabled=false;$('bStop').disabled=true;$('bRead').disabled=false;$('bVar').disabled=false;['bCal','bPhrase','bOA'].forEach(id=>$(id).disabled=false);$('bPng').disabled=false;$('bCsv').disabled=false;
 };
+PRwrap();
 function maskHide(g,W,H,sc){if(S.hide==null)return;const y0=Math.round(S.hide*sc);for(let y=y0;y<H;y++)g.fill(0,y*W,(y+1)*W);}
 
 /* ---------- ink ---------- */

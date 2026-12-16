@@ -19,11 +19,19 @@ Cursive and writers it has not seen are much harder.
 2. **Find the pen lifts.** It uses the scratch sound. With no usable sound, a small model guesses the lifts from the pen's motion.
 3. **Draw and read the ink.** A small BiGRU-CTC handwriting model (int8, in the browser) reads the trace against a 9,730-word list.
    Chrome's built-in AI (Gemini Nano) gives a second opinion when available.
-4. **Fix it by hand if needed.**
+4. **Read only the parts you need.** For a long clip, set one or more parts with *Start part here* and *End part here*,
+   and mark the pen once inside each part. Everything else is skipped.
+5. **Fix it by hand if needed.**
    - Sliders for rotation, slant, lever and smoothing.
    - A pen-lift timeline you can paint on.
    - "Try variations", which draws the trace many ways and ranks them.
    - Optional: send the drawn ink to a large model with your own OpenAI key.
+
+### Fast reading
+
+For MP4 and MOV files (H.264, HEVC, VP9 or AV1), PenReader decodes the video straight through with the browser's WebCodecs
+decoder instead of seeking to every frame. On an 8-second 720p clip at 60 fps, tracking went from 135 seconds to 12 seconds,
+with the same result. Other formats, older browsers and the backward pass after a mid-clip mark use the old frame-by-frame seek.
 
 ## How well it works (honest numbers)
 
@@ -43,12 +51,13 @@ What we learned along the way:
 ## Run it yourself
 
 Open `index.html` from a local web server (for example `python3 -m http.server`) in Chrome or Edge.
-Keep `penreader_weights.js` in the same folder.
+Keep `penreader_weights.js` and `mp4box.all.min.js` in the same folder.
 
 ## Files
 
 - `index.html`: the whole app (tracking, pen lifts, reader, UI).
 - `penreader_weights.js`: reader weights (**CC BY-NC 4.0**, see below).
+- `mp4box.all.min.js`: [mp4box.js](https://github.com/gpac/mp4box.js) 0.5.2 by GPAC, used to read MP4/MOV files for fast decoding (BSD-3-Clause).
 - `extract_words.py`, `train_ctc.py`, `export_js.py`: build word samples from BRUSH, train the reader, export int8 weights for the browser.
 - `evalread.js`, `evaldirect.js`: headless (Playwright) test harnesses.
 
@@ -57,6 +66,7 @@ Keep `penreader_weights.js` in the same folder.
 - Code: MIT (`LICENSE`).
 - Reader weights: CC BY-NC 4.0 (`LICENSE-WEIGHTS.md`). The model was trained on the [BRUSH dataset](https://dsd.cs.brown.edu/) (Kotani et al., ECCV 2020), which is for non-commercial use only.
   Please cite their work if you use the weights.
+- mp4box.js: BSD-3-Clause, Copyright (c) 2012 Telecom ParisTech/TSI/MM/GPAC, Cyril Concolato.
 - Word list: derived from [google-10000-english](https://github.com/first20hours/google-10000-english) by Josh Kaufman, from the Google Web Trillion Word Corpus (LDC). Educational and research use.
 
 Made by [Max Intel](https://maxintel.org/), a free OSINT and privacy site.
