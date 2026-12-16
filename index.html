@@ -134,10 +134,13 @@ let SRC=null; function srcImg(){return SRC||video;}
 const FAST={on:false,stats:null,
  load(){return window.MP4Box?Promise.resolve():new Promise((ok,no)=>{const s=document.createElement('script');s.src='mp4box.all.min.js?v=0.5.2';s.onload=ok;s.onerror=()=>no(new Error('mp4box'));document.head.appendChild(s);});},
  async start(file){
-  this.stop(); if(window.PR_SLOW||!file||!('VideoDecoder' in window)||!/\.(mp4|m4v|mov)$/i.test(file.name||'')&&!/mp4|quicktime/.test(file.type||''))return false;
+  this.stop(); if(window.PR_SLOW||!file||!('VideoDecoder' in window))return false;
   try{
-   await this.load();
-   const buf=await file.arrayBuffer(); buf.fileStart=0;
+   const buf=await file.arrayBuffer();
+   const u8=new Uint8Array(buf,0,Math.min(16,buf.byteLength));
+   if(u8[0]===0x1A&&u8[1]===0x45&&u8[2]===0xDF&&u8[3]===0xA3)return await this.startWebm(buf);   // WebM / Matroska (also when it is named .mp4)
+   if(!(u8[4]===0x66&&u8[5]===0x74&&u8[6]===0x79&&u8[7]===0x70))return false;                      // not an MP4/MOV ('ftyp')
+   await this.load(); buf.fileStart=0;
    const mp=MP4Box.createFile(); let info=null; mp.onReady=i=>{info=i;}; mp.onError=()=>{};
    mp.appendBuffer(buf); mp.flush(); if(!info||!info.videoTracks||!info.videoTracks.length)return false;
    const tk=info.videoTracks[0], trak=mp.getTrackById(tk.id); let desc;
@@ -157,20 +160,78 @@ const FAST={on:false,stats:null,
      {let bst=null;for(const r of [23.976,24,25,29.97,30,47.952,48,50,59.94,60,90,100,119.88,120,180,240])if(bst===null||Math.abs(f-r)<Math.abs(f-bst))bst=r;if(Math.abs(f-bst)<0.001*bst)f=bst;}
      if(f>=10&&f<=240&&Math.abs(f-S.fps)/f>0.0005){S.fps=f;S.fpsKnown=true;}}}
    this.chunks=samples.map(s=>new EncodedVideoChunk({type:s.is_sync?'key':'delta',timestamp:Math.round(s.cts*1e6/ts),duration:Math.round(s.duration*1e6/ts),data:s.data}));
-   this.off=off;this.rot=rot;this.W=W;this.H=H;this.i=0;this.q=[];this.cur=null;this.pos=-1;this.done=false;this.fail=false;this.wake=null;this.n=0;
-   this.dec=new VideoDecoder({output:f=>{this.q.push({t:f.timestamp/1e6-this.off,f});this.n++;if(this.wake){const w=this.wake;this.wake=null;w();}},
-                               error:()=>{this.fail=true;if(this.wake){const w=this.wake;this.wake=null;w();}}});
-   this.cfg=cfg;this.dec.configure(cfg);
-   if(rot){this.rc=document.createElement('canvas');this.rc.width=W;this.rc.height=H;this.rx=this.rc.getContext('2d');}
-   this.eps=0.25/(S.fps||30);this.on=true;this.t0=performance.now();this.stats={codec:tk.codec,frames:samples.length};
-   return true;
+   return this.begin(cfg,off,rot,W,H,tk.codec);
   }catch(e){this.stop();return false;}
  },
+ begin(cfg,off,rot,W,H,codec){
+  this.off=off;this.rot=rot;this.W=W;this.H=H;this.i=0;this.q=[];this.cur=null;this.pos=-1;this.done=false;this.fail=false;this.wake=null;this.n=0;this.flushing=false;
+  this.dec=new VideoDecoder({output:f=>{this.q.push({t:f.timestamp/1e6-this.off,f});this.n++;if(this.wake){const w=this.wake;this.wake=null;w();}},
+                              error:()=>{this.fail=true;if(this.wake){const w=this.wake;this.wake=null;w();}}});
+  this.cfg=cfg;this.dec.configure(cfg);
+  if(rot){this.rc=document.createElement('canvas');this.rc.width=W;this.rc.height=H;this.rx=this.rc.getContext('2d');}
+  this.eps=0.25/(S.fps||30);this.on=true;this.t0=performance.now();this.stats={codec,frames:this.chunks.length};
+  return true;
+ },
+ async startWebm(buf){
+  /* Minimal Matroska/WebM reader: walks EBML elements, steps into Segment/Info/Tracks/TrackEntry/Video/Cluster/BlockGroup,
+     and collects the video track's SimpleBlocks/Blocks. Works with unknown-size segments and clusters (MediaRecorder output). */
+  const d=new Uint8Array(buf),N=d.length;
+  function vint(p,keep){const b=d[p];let l=1,m=0x80;while(l<=8&&!(b&m)){l++;m>>=1;}if(l>8)return null;let v=keep?b:(b&(m-1));let unk=(b&(m-1))===m-1;
+   for(let i=1;i<l;i++){v=v*256+d[p+i];if(d[p+i]!==0xFF)unk=false;}return {v,l,unk};}
+  const MASTER=new Set([0x18538067,0x1549A966,0x1654AE6B,0xAE,0xE0,0x1F43B675,0xA0]);
+  let scale=1e6,vt=null,tracks=[],cur=null,clusterT=0,blocks=[],lastGroup=null,p=0,laced=false;
+  const uint=(a,l)=>{let v=0;for(let i=0;i<l;i++)v=v*256+d[a+i];return v;};
+  while(p<N-2){
+   const id=vint(p,true);if(!id)break;const sz=vint(p+id.l);if(!sz)break;const a=p+id.l+sz.l,len=sz.unk?(N-a):sz.v;
+   if(MASTER.has(id.v)){
+    if(id.v===0xAE){cur={};tracks.push(cur);} else if(id.v===0xA0){lastGroup=null;}
+    p=a;continue;}
+   if(a+len>N&&!sz.unk)break;
+   switch(id.v){
+    case 0x2AD7B1: scale=uint(a,len);break;
+    case 0xD7: if(cur)cur.num=uint(a,len);break;
+    case 0x83: if(cur)cur.type=uint(a,len);break;
+    case 0x86: if(cur)cur.codec=new TextDecoder().decode(d.subarray(a,a+len));break;
+    case 0x63A2: if(cur)cur.priv=d.slice(a,a+len);break;
+    case 0xB0: if(cur)cur.w=uint(a,len);break;
+    case 0xBA: if(cur)cur.h=uint(a,len);break;
+    case 0xE7: clusterT=uint(a,len);break;
+    case 0xA3: case 0xA1: {
+      if(!vt)vt=tracks.find(t=>t.type===1);if(!vt)break;
+      const tn=vint(a);if(tn.v!==vt.num)break;const q=a+tn.l;let rel=(d[q]<<8)|d[q+1];if(rel&0x8000)rel-=0x10000;const fl=d[q+2];
+      if(fl&0x06){laced=true;break;}
+      const b={ts:Math.round((clusterT+rel)*scale/1000),key:id.v===0xA3?!!(fl&0x80):true,data:d.subarray(q+3,a+len)};blocks.push(b);if(id.v===0xA1)lastGroup=b;break;}
+    case 0xFB: if(lastGroup)lastGroup.key=false;break;
+   }
+   p=a+len;
+  }
+  if(laced||!vt||blocks.length<2)return false;
+  const W=video.videoWidth,H=video.videoHeight;if(vt.w&&vt.h&&(Math.abs(vt.w-W)>2||Math.abs(vt.h-H)>2))return false;
+  const c=vt.codec||'';let cfg;
+  if(c==='V_VP8')cfg={codec:'vp8'};
+  else if(c==='V_VP9')cfg={codec:'vp09.00.10.08'};
+  else if(c==='V_AV1'&&vt.priv){const pr=vt.priv;cfg={codec:'av01.'+((pr[1]>>5)&7)+'.'+String(pr[1]&31).padStart(2,'0')+((pr[2]>>7)?'H':'M')+'.'+(((pr[2]>>6)&1)?(((pr[2]>>5)&1)?'12':'10'):'08'),description:pr};}
+  else if(c==='V_MPEG4/ISO/AVC'&&vt.priv){const pr=vt.priv;cfg={codec:'avc1.'+[pr[1],pr[2],pr[3]].map(x=>x.toString(16).padStart(2,'0')).join(''),description:pr};}
+  else return false;
+  cfg.codedWidth=vt.w||W;cfg.codedHeight=vt.h||H;
+  if(!(await VideoDecoder.isConfigSupported(cfg)).supported)return false;
+  // fps from the gaps between frames
+  const tsAll=blocks.map(b=>b.ts).sort((x,y)=>x-y),gaps=[];for(let i=1;i<tsAll.length;i++)if(tsAll[i]>tsAll[i-1])gaps.push(tsAll[i]-tsAll[i-1]);gaps.sort((x,y)=>x-y);
+  if(gaps.length>5){const med=gaps[Math.floor(gaps.length/2)],ok=gaps.filter(g=>g<1.5*med);let f=1e6*ok.length/ok.reduce((a,b)=>a+b,0); // WebM rounds to 1 ms, so average the gaps
+let bst=null;for(const r of [23.976,24,25,29.97,30,48,50,59.94,60,90,120,240])if(bst===null||Math.abs(f-r)<Math.abs(f-bst))bst=r;if(Math.abs(f-bst)<0.01*bst)f=bst;if(f>=10&&f<=240&&Math.abs(f-S.fps)/f>0.0005){S.fps=f;S.fpsKnown=true;}}
+  if(!blocks[0].key)return false;
+  this.chunks=blocks.map(b=>new EncodedVideoChunk({type:b.key?'key':'delta',timestamp:b.ts,data:b.data}));
+  return this.begin(cfg,0,0,W,H,c);
+ },
  async pump(){
+  // Hardware decoders keep only a few output frames alive. Hold at most ~4 (current + 3 ahead) and never block on flush(),
+  // or the decoder waits for us to free a frame while we wait for it to finish.
   if(this.fail)return;
-  while(this.i<this.chunks.length&&this.dec.decodeQueueSize<6){this.dec.decode(this.chunks[this.i++]);}
-  if(this.i>=this.chunks.length&&!this.flushing){this.flushing=true;try{await this.dec.flush();}catch(e){this.fail=true;}this.done=true;return;}
-  await new Promise(r=>{this.wake=r;setTimeout(()=>{if(this.wake===r){this.wake=null;r();}},400);});
+  while(this.i<this.chunks.length&&this.dec.decodeQueueSize<2&&this.q.length<3){this.dec.decode(this.chunks[this.i++]);}
+  if(this.i>=this.chunks.length&&!this.flushing){this.flushing=true;
+   this.dec.flush().then(()=>{this.done=true;},()=>{this.fail=true;}).finally(()=>{if(this.wake){const w=this.wake;this.wake=null;w();}});}
+  if(this.done||this.fail)return;
+  await new Promise(r=>{this.wake=r;setTimeout(()=>{if(this.wake===r){this.wake=null;r();}},150);});
  },
  async get(t){
   if(!this.on||this.fail||t<this.pos-this.eps)return null;
