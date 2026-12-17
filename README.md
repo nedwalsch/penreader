@@ -29,6 +29,14 @@ Cursive and writers it has not seen are much harder.
    - "Try variations", which draws the trace many ways and ranks them.
    - Optional: send the drawn ink to a large model with your own OpenAI key.
 
+### Pen lifts from the ink
+
+If the pen leaves ink and nothing is hidden below a hide-line, PenReader notes when fresh ink appears under the tip.
+The pen counts as down only while new ink is being laid, so moving back to cross a t or dot an i between words is no longer drawn as ink.
+For dry pens or hidden tips it falls back to the sound.
+With no sound and no visible ink, PenReader keeps the trace as one line and cuts it only where the tip jumps far off the line of writing.
+The older motion-based guesser is still in the pen lifts menu.
+
 ### Fast reading
 
 For MP4 and MOV files (H.264, HEVC, VP9 or AV1) and WebM files (VP8, VP9, AV1 or H.264), PenReader decodes the video straight through with the browser's WebCodecs

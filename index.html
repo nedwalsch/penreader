@@ -66,7 +66,7 @@ small{color:var(--mut)}
 <details style="margin:6px 0"><summary>Tips for a clip that reads well</summary><small>
 Film at 60 fps and 1080p if you can; a re-uploaded social media copy loses most of the detail. Keep the camera fixed (a stand or a stack of books).
 Use a pen with a logo, clip or printed text near the top: the tracker needs something to lock onto. Keep the pen and the hand holding it in frame the whole time.
-A quiet room helps: the scratch sound is used to tell when the pen touches the paper. Write at a normal speed, one word or a short phrase per clip.
+A quiet room helps: the scratch sound is used to tell when the pen touches the paper. A pen that leaves ink helps even more: PenReader watches where fresh ink appears to tell writing from moving between letters. Write at a normal speed, one word or a short phrase per clip.
 Mark the pen on a frame where it is in place, not while it is moving fast.</small></details>
 <div id="status">Load a clip. Fixed camera works best. Mark two points on the visible pen; the hide-line (optional) blanks everything below it so the tool provably never sees the page.</div>
 </section>
@@ -83,7 +83,7 @@ Mark the pen on a frame where it is in place, not while it is moving fast.</smal
  <label>slant <input type="range" id="shear" min="-60" max="60" value="0"><span id="shearLab">0</span></label>
  <label title="How far the tip is projected from the tracked part of the pen. Lower it if letters look too big and loopy, raise it if they look squashed. Patch mode only.">lever <input type="range" id="lev" min="50" max="200" value="100"><span id="levLab">100%</span></label>
  <label title="Smoothing in frames. More removes jitter but rounds off corners.">smooth <input type="range" id="sm" min="0" max="80" value="15"><span id="smLab">1.5</span></label>
- <label>pen lifts <select id="lift"><option value="auto">auto</option><option value="audio">from sound</option><option value="motion">from motion</option><option value="none">none (one line)</option><option value="manual">edited by hand</option></select></label>
+ <label>pen lifts <select id="lift"><option value="auto">auto</option><option value="audio">from sound</option><option value="band">one line, cut at big jumps</option><option value="motion">from motion</option><option value="ink">from the ink</option><option value="none">none (one line)</option><option value="manual">edited by hand</option></select></label>
  <button id="bReset" title="Put slant, lever, smoothing and pen lifts back to the defaults">Reset</button>
 </div>
 <div class="row">
@@ -282,11 +282,59 @@ document.addEventListener('click',e=>{const id=e.target&&e.target.id;if(!id)retu
 function logMarks(){if(S.A&&S.B){const t=video.currentTime;S.markLog=S.markLog.filter(m=>Math.abs(m.t-t)>1e-3);S.markLog.push({t,A:[...S.A],B:[...S.B],hide:S.hide});}}showRanges();}});
 
 /* Track: one run per part, each from its own marks, using the fast reader when it can. */
+/* ---------- pen lifts from the ink left on the page ----------
+ While tracking, keep a small gray copy of the frame every ~0.1 s. Afterwards, for each pixel find when it turned dark and
+ stayed dark to the end (fresh ink). The pen is down at a moment if fresh ink appears right under the tip around that time;
+ moving over old ink or blank paper is a lift. Off whenever a hide-line is set. */
+const INK={on:false,frames:[],seen:new Set(),w:0,h:0,int:0.1,cv:null,cx:null};
+function inkReset(){INK.on=false;INK.frames=[];INK.seen=new Set();S.inkDown=null;S.inkInfo=null;}
+function inkCapture(t){
+ if(S.hide!=null||INK.frames.length>=700)return; const k=Math.round(t/INK.int); if(INK.seen.has(k))return; INK.seen.add(k);
+ const VW=video.videoWidth,VH=video.videoHeight; if(!VW)return; const w=Math.min(320,VW),h=Math.max(1,Math.round(VH*w/VW));
+ if(!INK.cv){INK.cv=document.createElement('canvas');INK.cx=INK.cv.getContext('2d',{willReadFrequently:true});}
+ if(INK.cv.width!==w||INK.cv.height!==h){INK.cv.width=w;INK.cv.height=h;}
+ try{INK.cx.drawImage(srcImg(),0,0,w,h);}catch(e){return;}
+ const d=INK.cx.getImageData(0,0,w,h).data,g=new Uint8Array(w*h);
+ for(let i=0,j=0;i<g.length;i++,j+=4)g[i]=(d[j]*77+d[j+1]*150+d[j+2]*29)>>8;
+ INK.frames.push({t,g});INK.w=w;INK.h=h;}
+function inkBuild(){
+ S.inkDown=null;S.inkInfo=null;INK.on=false;const F=INK.frames;if(S.hide!=null||F.length<10||!S.track)return;
+ F.sort((a,b)=>a.t-b.t);const w=INK.w,h=INK.h,N=w*h,last=F[F.length-1].g;
+ const hist=new Uint32Array(256);for(let i=0;i<N;i++)hist[last[i]]++;
+ const pct=q=>{let c=0;for(let v=0;v<256;v++){c+=hist[v];if(c>=q*N)return v;}return 255;};
+ const paper=pct(0.5),inkv=pct(0.003);if(paper-inkv<50)return;
+ const thr=paper-0.5*(paper-inkv),onset=new Float32Array(N).fill(Infinity),run=new Uint8Array(N);
+ for(const f of F){const g=f.g;for(let i=0;i<N;i++){const dk=g[i]<thr;if(dk&&!run[i])onset[i]=f.t;run[i]=dk?1:0;}}
+ for(let i=0;i<N;i++)if(!run[i]||onset[i]<=F[0].t)onset[i]=Infinity; // ink must appear during the clip; dark from the start is hand, shadow or pen
+ // ink is a thin line on bright paper: drop dark pixels whose surroundings are dark too (hand, shadow, pen barrel)
+ {const Rb=Math.max(4,Math.round(0.02*w)),I=new Float64Array((w+1)*(h+1));
+  for(let y=0;y<h;y++){let rs=0;for(let x=0;x<w;x++){rs+=last[y*w+x];I[(y+1)*(w+1)+x+1]=I[y*(w+1)+x+1]+rs;}}
+  const bright=paper-0.3*(paper-inkv);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*w+x;if(onset[i]===Infinity)continue;
+   const x0=Math.max(0,x-Rb),x1=Math.min(w,x+Rb+1),y0=Math.max(0,y-Rb),y1=Math.min(h,y+Rb+1);
+   const m=(I[y1*(w+1)+x1]-I[y0*(w+1)+x1]-I[y1*(w+1)+x0]+I[y0*(w+1)+x0])/((x1-x0)*(y1-y0));
+   if(m<bright)onset[i]=Infinity;}}
+ // the pen itself is dark: drop the dark blob touching the tip at the end (the nib and barrel), so a dry pen never looks like ink
+ {const sc0=w/video.videoWidth;let lt=null;for(let k=S.track.length-1;k>=0;k--)if(S.track[k].cc>0.4){lt=S.track[k];break;}
+  if(lt){const x0=Math.round(lt.x*sc0),y0=Math.round(lt.y*sc0),rr=Math.max(3,Math.round(0.02*w)),st=[];
+   for(let dy=-rr;dy<=rr;dy++)for(let dx=-rr;dx<=rr;dx++){const x=x0+dx,y=y0+dy;if(x>=0&&y>=0&&x<w&&y<h&&run[y*w+x])st.push(y*w+x);}
+   while(st.length){const q=st.pop();if(!run[q])continue;run[q]=0;onset[q]=Infinity;const x=q%w,y=(q-x)/w;
+    if(x>0)st.push(q-1);if(x<w-1)st.push(q+1);if(y>0)st.push(q-w);if(y<h-1)st.push(q+w);}}}
+ const sc=w/video.videoWidth,R=Math.max(2,Math.round(0.009*w)),T=S.track,n=T.length,raw=new Uint8Array(n);let onInk=0,okN=0;
+ const tEnd=T[n-1].t,early=tEnd-Math.max(0.5,0.25*(tEnd-T[0].t)); // ink check uses points written well before the end, away from where the pen rests
+ for(let k=0;k<n;k++){const p=T[k];if(!(p.cc>0.4))continue;okN++;const xi=Math.round(p.x*sc),yi=Math.round(p.y*sc);let hit=false,any=false;
+  for(let dy=-R;dy<=R&&!hit;dy++)for(let dx=-R;dx<=R;dx++){const x=xi+dx,y=yi+dy;if(x<0||y<0||x>=w||y>=h)continue;
+   const o=onset[y*w+x];if(o<Infinity){any=true;if(o>=p.t-0.4&&o<=p.t+1.5){hit=true;break;}}}
+  if(p.t<early){if(any)onInk++;}else okN--;raw[k]=hit?1:0;}
+ if(okN<12||onInk/okN<0.25)return; // no visible ink along the path: dry pen, or the page is out of view
+ const r=Math.max(1,Math.round(S.fps/30)),morph=(a,on)=>{const o=new Uint8Array(n);for(let i=0;i<n;i++){let v=on?0:1;for(let k=-r;k<=r;k++){const j=Math.min(n-1,Math.max(0,i+k));if(on){if(a[j]){v=1;break;}}else if(!a[j]){v=0;break;}}o[i]=v;}return o;};
+ S.inkDown=morph(morph(morph(morph(raw,1),0),0),1); // close small gaps, then drop blips
+ S.inkInfo={onInk:onInk/okN,frames:F.length};}
 function PRwrap(){const orig=$('bTrack').onclick;
  vc.addEventListener('click',()=>setTimeout(()=>{logMarks();if(S.ranges.length)showRanges();},0));
  $('bTrack').onclick=async()=>{if(!(S.A&&S.B))return;logMarks();
   const f=($('vfile').files[0]||window.PR_FILE),parts=S.ranges.length?S.ranges.map(r=>[r[0],r[1]]):[null];const keep={A:S.A,B:S.B,hide:S.hide,ranges:S.ranges};
-  const tracks=[];let frames=0,sec=0,fast=false,skipped=0;
+  const tracks=[];let frames=0,sec=0,fast=false,skipped=0;inkReset();INK.int=Math.max(0.1,(S.dur||0)/600);INK.on=S.hide==null;
   for(let pi=0;pi<parts.length;pi++){const r=parts[pi];
    if(r){const m=marksFor(r);if(!m){skipped++;continue;}S.A=m.A;S.B=m.B;S.hide=m.hide;S.ranges=[r];await slowSeek(m.t);}
    say((parts.length>1?'Part '+(pi+1)+' of '+parts.length+': ':'')+'preparing the video\u2026');
@@ -299,12 +347,13 @@ function PRwrap(){const orig=$('bTrack').onclick;
    all.sort((a,b)=>a.t-b.t);const dt=1/S.fps;for(let i=1;i<all.length;i++)if(all[i].t-all[i-1].t>1.5*dt)all[i]={...all[i],cc:0};
    S.track=all;S.down=null;computeDown();renderInk();
    const good=all.filter(q=>q.cc>0.5).length;say('Done: '+(tracks.length)+' part'+(tracks.length===1?'':'s')+', '+all.length+' frames, '+good+' well-matched ('+(all.length?Math.round(100*good/all.length):0)+'%)'+(skipped?' \u00b7 '+skipped+' part'+(skipped>1?'s':'')+' skipped: no pen marks inside':''));}
-  if(fast&&sec>0)$('status').textContent+=' \u00b7 fast read: '+frames+' frames decoded in '+sec.toFixed(1)+' s';};}
+  if(fast&&sec>0)$('status').textContent+=' \u00b7 fast read: '+frames+' frames decoded in '+sec.toFixed(1)+' s';
+  if(!S.stop){inkBuild();if(S.inkDown){computeDown();applyAutoRot();$('status').textContent+=' \u00b7 pen lifts read from the ink on the page';}}INK.frames=[];};}
 /* ---------- video load & scrub ---------- */
 /* a new clip starts clean: marks, parts, track, ink, readings and sliders all go back to their defaults */
 let VURL=null,PRgen=0;
 function resetForNewVideo(){
- PRgen++;window.PR_VIEW=null;
+ PRgen++;window.PR_VIEW=null;inkReset();
  try{FAST.stop();}catch(e){}
  Object.assign(S,{A:null,B:null,hide:null,mode:null,track:null,down:null,energy:null,cuts:null,trackMode:null,liftMode:null,fps:30,fpsKnown:false,stop:false,ranges:[],rStart:null,markLog:[]});
  VAR.list=[];VAR.i=0;VAR.ai=null;
@@ -356,7 +405,7 @@ function estimateFps(){ if(!('requestVideoFrameCallback' in video)) return;
   video.pause(); video.currentTime=0.1; }};
  video.requestVideoFrameCallback(cb); video.playbackRate=1; video.play().catch(()=>{});
 }
-function seek(t){if(FAST.on)return FAST.get(t).then(f=>{if(f){SRC=f;return;}SRC=null;return slowSeek(t);});SRC=null;return slowSeek(t);}
+function seek(t){const cap=()=>{if(INK.on)inkCapture(t);};if(FAST.on)return FAST.get(t).then(f=>{if(f){SRC=f;cap();return;}SRC=null;return slowSeek(t).then(cap);});SRC=null;return slowSeek(t).then(cap);}
 function slowSeek(t){return new Promise(res=>{let done=false;const fin=()=>{if(done)return;done=true;drawFrame();res();};
  video.onseeked=()=>{ // wait until the decoded frame is actually presented, so a stale frame is never read
   if('requestVideoFrameCallback' in video){video.requestVideoFrameCallback(()=>fin());setTimeout(fin,120);}else fin();};
@@ -429,14 +478,37 @@ function liftFromMotion(){
   for(const t of M.trees){let nd=0;while(t.l[nd]!==-1)nd=x[t.f[nd]]<=t.th[nd]?t.l[nd]:t.r[nd];sc+=M.lr*t.v[nd];}
   const on=sc>0?1:0;for(let i=cuts[k];i<cuts[k+1];i++)out[i]=on;}
  return out;}
+/* silent clips: one continuous line, cut only where the tip leaves the band of writing (more than 2x the line's spread
+ above or below its running 2-second median). Works for any writer; no training. */
+function liftBand(){
+ const T=S.track,n=T.length,out=new Uint8Array(n).fill(1);if(n<12)return out;
+ const ok=T.map(p=>p.cc>0.4),xs=new Float64Array(n),ys=new Float64Array(n);
+ let last=-1;for(let i=0;i<n;i++){if(ok[i]){xs[i]=T[i].x;ys[i]=T[i].y;if(last>=0&&i-last>1)for(let j=last+1;j<i;j++){const f=(j-last)/(i-last);xs[j]=xs[last]+(xs[i]-xs[last])*f;ys[j]=ys[last]+(ys[i]-ys[last])*f;}last=i;}}
+ if(last<0)return out;for(let i=0;i<n;i++)if(!ok[i]&&i>last){xs[i]=xs[last];ys[i]=ys[last];}
+ {let f=-1;for(let i=0;i<n;i++)if(ok[i]){f=i;break;}for(let i=0;i<f;i++){xs[i]=xs[f];ys[i]=ys[f];}}
+ const w=Math.max(1,Math.round(0.1*S.fps))|1,r=w>>1,bx=a=>{const o=new Float64Array(n);for(let i=0;i<n;i++){let s=0,c=0;for(let k=-r;k<=r;k++){const j=Math.min(n-1,Math.max(0,i+k));s+=a[j];c++;}o[i]=s/c;}return o;};
+ const X=bx(xs),Y=bx(ys);
+ // writing direction from the drift over time (same as auto-rotate)
+ let mt=0,mx=0,my=0,m=0;for(let i=0;i<n;i++)if(ok[i]){mt+=m;mx+=X[i];my+=Y[i];m++;}if(m<8)return out;mt/=m;mx/=m;my/=m;
+ let cx=0,cy=0,k2=0;for(let i=0;i<n;i++)if(ok[i]){cx+=(k2-mt)*(X[i]-mx);cy+=(k2-mt)*(Y[i]-my);k2++;}
+ const th=Math.atan2(cy,cx),c=Math.cos(th),sn=Math.sin(th),b=new Float64Array(n);for(let i=0;i<n;i++)b[i]=-(X[i]-mx)*sn+(Y[i]-my)*c;
+ const bs=[];for(let i=0;i<n;i++)if(ok[i])bs.push(b[i]);bs.sort((p,q)=>p-q);
+ const H=Math.max(1e-6,bs[Math.floor(bs.length*0.75)]-bs[Math.floor(bs.length*0.25)]),h2=Math.max(1,Math.round(S.fps));
+ const d=new Uint8Array(n);
+ for(let i=0;i<n;i++){const win=[];for(let j=Math.max(0,i-h2);j<=Math.min(n-1,i+h2);j++)win.push(b[j]);win.sort((p,q)=>p-q);
+  d[i]=Math.abs(b[i]-win[win.length>>1])<=2*H?1:0;}
+ const rr=Math.max(1,Math.round(S.fps/30)),morph=(a,on)=>{const o=new Uint8Array(n);for(let i=0;i<n;i++){let v=on?0:1;for(let k=-rr;k<=rr;k++){const j=Math.min(n-1,Math.max(0,i+k));if(on){if(a[j]){v=1;break;}}else if(!a[j]){v=0;break;}}o[i]=v;}return o;};
+ return morph(morph(morph(morph(d,1),0),0),1);}
 function computeDown(){
  if(!S.track)return;
  const n=S.track.length;
  let e=S.eInj||null; const lf=$('lift')?$('lift').value:'auto';
  if(lf==='manual'&&S.down&&S.down.length===n)return;
+ if((lf==='ink'||lf==='auto')&&S.inkDown&&S.inkDown.length===n){S.down=Uint8Array.from(S.inkDown);S.liftMode='ink';return;}
  if(lf==='motion'){S.down=(n>=12&&!window.PR_NOLIFT)?liftFromMotion():new Uint8Array(n).fill(1);S.liftMode='motion';return;}
+ if(lf==='band'){S.down=liftBand();S.liftMode='band';return;}
  if(lf==='audio'&&!e&&!S.energy){S.down=new Uint8Array(n).fill(1);S.liftMode='none';return;}
- if(!e){ if(!S.energy||!$('useAudio').checked){S.down=(n>=12&&!window.PR_NOLIFT)?liftFromMotion():new Uint8Array(n).fill(1);S.liftMode='motion';return;}
+ if(!e){ if(!S.energy||!$('useAudio').checked){S.down=window.PR_NOLIFT?new Uint8Array(n).fill(1):liftBand();S.liftMode='band';return;}
   e=[]; for(let i=0;i<n;i++){const j=Math.min(S.energy.length-1,Math.round(S.track[i].t/(S.eDt||1/S.fps))); e.push(S.energy[j]);}}
  const srt=[...e].sort((a,b)=>a-b), lo=srt[Math.floor(srt.length*.1)], hi=srt[Math.floor(srt.length*.9)];
  const thr=lo+(+$('athr').value/100)*(hi-lo);
